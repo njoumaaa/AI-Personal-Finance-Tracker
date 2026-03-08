@@ -1,0 +1,305 @@
+{
+  "name": "Personal Finance Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute",
+              "minute": 5
+            }
+          ]
+        },
+        "filters": {
+          "readStatus": "unread",
+          "subject": "transaction|payment|purchase|debit|credit|receipt|charge|withdrawal|transfer"
+        },
+        "options": {}
+      },
+      "id": "pf-0003-4000-8000-000000000001",
+      "name": "Gmail Trigger - Bank Emails",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 400]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "create",
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a financial transaction parser. Extract transaction details from this bank notification email.\n\nFrom: {{ $json.from?.text || $json.from }}\nSubject: {{ $json.subject }}\nBody:\n{{ $json.text || $json.snippet || '' }}\n\nExtract STRICTLY as JSON:\n{\n  \"type\": \"DEBIT\" | \"CREDIT\" | \"TRANSFER\" | \"UNKNOWN\",\n  \"amount\": <number, no currency symbol>,\n  \"currency\": \"USD\" | \"EUR\" | \"GBP\" | etc,\n  \"merchant\": \"merchant/payee name\",\n  \"category\": \"FOOD\" | \"TRANSPORT\" | \"SHOPPING\" | \"BILLS\" | \"ENTERTAINMENT\" | \"HEALTH\" | \"EDUCATION\" | \"SUBSCRIPTIONS\" | \"INCOME\" | \"TRANSFER\" | \"OTHER\",\n  \"date\": \"YYYY-MM-DD\",\n  \"accountLast4\": \"last 4 digits of account if visible\",\n  \"description\": \"brief transaction description\",\n  \"isRecurring\": true/false\n}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 400
+        }
+      },
+      "id": "pf-0003-4000-8000-000000000002",
+      "name": "AI Extract Transaction",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.6,
+      "position": [220, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response\nconst input = $input.first().json;\nlet parsed;\n\ntry {\n  const content = input.message?.content || input.text || '';\n  const jsonMatch = content.match(/\\{[\\s\\S]*\\}/);\n  parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : {};\n} catch (e) {\n  parsed = {};\n}\n\nconst amount = parseFloat(parsed.amount) || 0;\n\nreturn [{\n  json: {\n    type: parsed.type || 'UNKNOWN',\n    amount: amount,\n    currency: parsed.currency || 'USD',\n    merchant: parsed.merchant || 'Unknown',\n    category: parsed.category || 'OTHER',\n    date: parsed.date || new Date().toISOString().split('T')[0],\n    accountLast4: parsed.accountLast4 || '',\n    description: parsed.description || '',\n    isRecurring: parsed.isRecurring || false,\n    month: new Date(parsed.date || Date.now()).toLocaleString('en', { month: 'long', year: 'numeric' }),\n    weekNumber: Math.ceil((new Date(parsed.date || Date.now()).getDate()) / 7),\n    processedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "pf-0003-4000-8000-000000000003",
+      "name": "Structure Transaction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 400]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $env.FINANCE_SHEET_URL }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Transactions"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "pf-0003-4000-8000-000000000004",
+      "name": "Log Transaction",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-large-expense",
+              "leftValue": "={{ $json.amount }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "id": "cond-is-debit",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "DEBIT",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "pf-0003-4000-8000-000000000005",
+      "name": "Large Expense?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 400]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=💸 *Large Expense Alert!*\n\n🏪 {{ $json.merchant }}\n💰 {{ $json.currency }} {{ $json.amount }}\n📂 Category: {{ $json.category }}\n📅 {{ $json.date }}\n\n📝 {{ $json.description }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "pf-0003-4000-8000-000000000006",
+      "name": "Alert Large Expense",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1100, 300]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "pf-0003-4000-8000-000000000007",
+      "name": "Weekly Report Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 750]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "={{ $env.FINANCE_SHEET_URL }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Transactions"
+        },
+        "options": {}
+      },
+      "id": "pf-0003-4000-8000-000000000008",
+      "name": "Get All Transactions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [220, 750]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate weekly spending report\nconst transactions = $input.all().map(r => r.json);\nconst oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);\n\nconst weeklyTxns = transactions.filter(t => new Date(t.date) >= oneWeekAgo);\nconst debits = weeklyTxns.filter(t => t.type === 'DEBIT');\nconst credits = weeklyTxns.filter(t => t.type === 'CREDIT');\n\nconst totalSpent = debits.reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);\nconst totalIncome = credits.reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);\n\n// Category breakdown\nconst categories = {};\nfor (const t of debits) {\n  const cat = t.category || 'OTHER';\n  categories[cat] = (categories[cat] || 0) + parseFloat(t.amount || 0);\n}\n\nconst sortedCategories = Object.entries(categories)\n  .sort((a, b) => b[1] - a[1])\n  .map(([cat, amt]) => ({ category: cat, amount: amt.toFixed(2), percent: ((amt / totalSpent) * 100).toFixed(1) }));\n\nconst topMerchant = debits.reduce((acc, t) => {\n  const m = t.merchant || 'Unknown';\n  acc[m] = (acc[m] || 0) + parseFloat(t.amount || 0);\n  return acc;\n}, {});\n\nconst topMerchants = Object.entries(topMerchant)\n  .sort((a, b) => b[1] - a[1])\n  .slice(0, 5)\n  .map(([name, amt]) => ({ name, amount: amt.toFixed(2) }));\n\nreturn [{\n  json: {\n    weekEnding: new Date().toISOString().split('T')[0],\n    totalSpent: totalSpent.toFixed(2),\n    totalIncome: totalIncome.toFixed(2),\n    netFlow: (totalIncome - totalSpent).toFixed(2),\n    transactionCount: weeklyTxns.length,\n    debitCount: debits.length,\n    creditCount: credits.length,\n    categories: sortedCategories,\n    topMerchants,\n    currency: weeklyTxns[0]?.currency || 'USD'\n  }\n}];"
+      },
+      "id": "pf-0003-4000-8000-000000000009",
+      "name": "Calculate Weekly Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 750]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.MY_EMAIL }}",
+        "subject": "=📊 Weekly Finance Report - {{ $json.weekEnding }}",
+        "message": "=💰 *Weekly Finance Report*\n📅 Week ending: {{ $json.weekEnding }}\n\n━━━━━━━━━━━━━━━\n📊 OVERVIEW\n━━━━━━━━━━━━━━━\n💸 Total Spent: {{ $json.currency }} {{ $json.totalSpent }}\n💵 Total Income: {{ $json.currency }} {{ $json.totalIncome }}\n📈 Net Flow: {{ $json.currency }} {{ $json.netFlow }}\n🧾 Transactions: {{ $json.transactionCount }}\n\n━━━━━━━━━━━━━━━\n📂 SPENDING BY CATEGORY\n━━━━━━━━━━━━━━━\n{{ $json.categories.map(c => `${c.category}: {{ $json.currency }} ${c.amount} (${c.percent}%)`).join('\\n') }}\n\n━━━━━━━━━━━━━━━\n🏪 TOP MERCHANTS\n━━━━━━━━━━━━━━━\n{{ $json.topMerchants.map((m, i) => `${i+1}. ${m.name}: {{ $json.currency }} ${m.amount}`).join('\\n') }}\n\nStay on budget! 🎯",
+        "options": {}
+      },
+      "id": "pf-0003-4000-8000-000000000010",
+      "name": "Send Weekly Report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [660, 750]
+    }
+  ],
+  "connections": {
+    "Gmail Trigger - Bank Emails": {
+      "main": [
+        [
+          {
+            "node": "AI Extract Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Extract Transaction": {
+      "main": [
+        [
+          {
+            "node": "Structure Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structure Transaction": {
+      "main": [
+        [
+          {
+            "node": "Log Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Transaction": {
+      "main": [
+        [
+          {
+            "node": "Large Expense?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Large Expense?": {
+      "main": [
+        [
+          {
+            "node": "Alert Large Expense",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Weekly Report Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get All Transactions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Transactions": {
+      "main": [
+        [
+          {
+            "node": "Calculate Weekly Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Weekly Stats": {
+      "main": [
+        [
+          {
+            "node": "Send Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "1",
+  "meta": {
+    "instanceId": ""
+  },
+  "tags": [
+    { "name": "Finance" },
+    { "name": "AI" },
+    { "name": "Personal" }
+  ],
+  "pinData": {}
+}
